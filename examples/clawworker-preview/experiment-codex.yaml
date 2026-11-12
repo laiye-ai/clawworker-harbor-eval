@@ -1,0 +1,20 @@
+# Use the same template and task inputs as experiment.yaml.
+template: ./selected-template.zip
+
+agent:
+  name: codex
+  model_name: openai/your-model
+  base_url: https://your-model-endpoint.example/v1
+  model_api_key_name: MODEL_API_KEY
+  model_api_format: openai_responses
+  kwargs:
+    version: "0.167.2"
+
+question: |
+  Process the supplied documents using the installed template.
+  Report the actual results and any unresolved requirements.
+attachments: []
+
+n_attempts: 1
+n_concurrent_trials: 1
+timeout_sec: 600

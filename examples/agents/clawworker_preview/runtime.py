@@ -22,6 +22,7 @@ import urllib.request
 ROOT = Path("/opt/clawworker-v22")
 HERMES = Path("/opt/hermes")
 HERE = Path(__file__).resolve().parent
+MODEL_DRAIN_TIMEOUT_SECONDS = 5
 
 
 def verify_runtime(hermes: Path, runtime: Path, lock: dict[str, Any]) -> dict[str, Any]:
@@ -180,7 +181,16 @@ class ModelRelay:
         self.key = key
         self.model = model
         self.requests: list[dict[str, Any]] = []
-        self.lock = threading.Lock()
+        self.condition = threading.Condition()
+
+    def wait_for_idle(self, timeout: float) -> bool:
+        with self.condition:
+            return self.condition.wait_for(
+                lambda: all(
+                    row["duration_seconds"] is not None for row in self.requests
+                ),
+                timeout=timeout,
+            )
 
     def __enter__(self):
         relay = self
@@ -209,7 +219,7 @@ class ModelRelay:
                     return
                 started = time.monotonic()
                 row = {"status": None, "duration_seconds": None, "usage": None}
-                with relay.lock:
+                with relay.condition:
                     row["request_index"] = len(relay.requests) + 1
                     relay.requests.append(row)
                 capture = None
@@ -249,8 +259,11 @@ class ModelRelay:
                 finally:
                     if capture is not None:
                         capture.finish()
-                        row["usage"] = capture.usage
-                    row["duration_seconds"] = time.monotonic() - started
+                    with relay.condition:
+                        if capture is not None:
+                            row["usage"] = capture.usage
+                        row["duration_seconds"] = time.monotonic() - started
+                        relay.condition.notify_all()
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -470,17 +483,27 @@ def run(args, identity):
                         "Preview native run " + status["status"] + "; see result.json"
                     )
             finally:
+                model_drain_seconds = None
+                if status.get("status") == "completed":
+                    # Hermes can finish the native run while auxiliary model calls
+                    # still need to return usage through the relay.
+                    drain_started = time.monotonic()
+                    relay.wait_for_idle(timeout=MODEL_DRAIN_TIMEOUT_SECONDS)
+                    model_drain_seconds = time.monotonic() - drain_started
                 process.terminate()
                 try:
                     process.wait(timeout=15)
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait()
+                with relay.condition:
+                    model_requests = [row.copy() for row in relay.requests]
                 metrics = {
                     "runtime": identity,
                     "configuration": receipt,
-                    "llm_http_requests": len(relay.requests),
-                    "model_requests": relay.requests,
+                    "llm_http_requests": len(model_requests),
+                    "model_requests": model_requests,
+                    "model_drain_seconds": model_drain_seconds,
                     "elapsed_seconds": time.monotonic() - started,
                     "agent_execution_seconds": locals().get("execution_seconds"),
                     "usage": status.get("usage"),

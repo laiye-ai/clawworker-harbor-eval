@@ -5,7 +5,9 @@ import json
 import threading
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import override
 
 import pytest
 
@@ -245,6 +247,62 @@ def test_relay_captures_each_response_usage_without_changing_bytes(
         assert [r["usage"] for r in rows] == [expected, expected]
         assert all(r["status"] == 200 and r["duration_seconds"] >= 0 for r in rows)
         assert "test-key" not in json.dumps(rows)
+    finally:
+        upstream.shutdown()
+        upstream.server_close()
+        thread.join(timeout=5)
+
+
+def test_model_relay_waits_for_in_flight_usage():
+    from examples.agents.clawworker_preview.runtime import ModelRelay
+
+    received = threading.Event()
+    release = threading.Event()
+    body = b'{"usage":{"prompt_tokens":7,"completion_tokens":3}}'
+
+    class Upstream(BaseHTTPRequestHandler):
+        @override
+        def log_message(self, format: str, *_args: object) -> None:
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            received.set()
+            if not release.wait(timeout=5):
+                self.send_error(504)
+                return
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(body)
+
+    def send(url):
+        request = urllib.request.Request(url + "/chat/completions", data=b"{}")
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return response.read()
+
+    upstream = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+    thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with (
+            ModelRelay(
+                f"http://127.0.0.1:{upstream.server_port}/v1", "test-key", "test-model"
+            ) as relay,
+            ThreadPoolExecutor() as executor,
+        ):
+            response = executor.submit(send, relay.url)
+            try:
+                assert received.wait(timeout=5)
+                assert relay.wait_for_idle(timeout=0) is False
+                assert relay.requests[0]["usage"] is None
+            finally:
+                release.set()
+            assert relay.wait_for_idle(timeout=5) is True
+            usage = relay.requests[0]["usage"]
+            assert usage is not None
+            assert usage["input_tokens"] == 7
+            assert usage["output_tokens"] == 3
+            assert response.result(timeout=5) == body
     finally:
         upstream.shutdown()
         upstream.server_close()
