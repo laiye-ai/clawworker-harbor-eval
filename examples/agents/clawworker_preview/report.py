@@ -223,6 +223,7 @@ def summarize_simulation(
         "execution_complete": complete,
         "scored": scored,
         "verification_status": status,
+        "rewards": trial.verifier_result.rewards if trial.verifier_result else None,
         "worker_totals": worker_totals(report["turns"]),
         "simulated_user_totals": totals(report["simulated_user_requests"]),
         "exception": trial.exception_info.model_dump(mode="json")

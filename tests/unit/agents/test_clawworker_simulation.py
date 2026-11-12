@@ -266,3 +266,108 @@ async def test_simulated_user_can_correct_an_attachment_without_spending_a_worke
     assert result["tasks"][0]["turn_count"] == 1
     assert result["tasks"][0]["repairs"] == 0
     assert result["tasks"][0]["attachment_rejections"] == [["invoice.pdf"]]
+
+
+def scenario(*verified: bool) -> dict:
+    return {
+        "tasks": [
+            {"name": f"task-{i}", "verifier": "check.sh" if v else None}
+            for i, v in enumerate(verified)
+        ]
+    }
+
+
+def recorded(stop_reason: str, *statuses: str) -> dict:
+    return {
+        "stop_reason": stop_reason,
+        "tasks": [{"name": f"task-{i}", "status": s} for i, s in enumerate(statuses)],
+    }
+
+
+@pytest.mark.parametrize(
+    ("case", "report", "rewards"),
+    [
+        (
+            scenario(True, True),
+            recorded("completed", "passed", "passed"),
+            {"reward": 1.0, "task_pass_rate": 1.0},
+        ),
+        (
+            scenario(True, True),
+            recorded("repair_limit", "passed", "failed"),
+            {"reward": 0.0, "task_pass_rate": 0.5},
+        ),
+        # Every checked task passed, but the scenario did not finish.
+        (
+            scenario(True, False),
+            recorded("user_stopped", "passed", "incomplete"),
+            {"reward": 0.0, "task_pass_rate": 1.0},
+        ),
+        # Unchecked tasks neither earn nor cost credit.
+        (
+            scenario(False, True),
+            recorded("completed", "unverified", "passed"),
+            {"reward": 1.0, "task_pass_rate": 1.0},
+        ),
+        (scenario(False), recorded("completed", "unverified"), None),
+    ],
+)
+def test_scenario_reward_requires_completion_and_every_checked_task(
+    case, report, rewards
+):
+    from examples.agents.clawworker_preview.simulation import scenario_rewards
+
+    assert scenario_rewards(case, report) == rewards
+
+
+@pytest.mark.asyncio
+async def test_harbor_verifier_publishes_the_recorded_dialogue_checks(tmp_path):
+    import json
+    from types import SimpleNamespace
+
+    from examples.agents.clawworker_preview.simulation import SimulationVerifier
+    from harbor.models.trial.paths import TrialPaths
+
+    task_dir = tmp_path / "task"
+    task_dir.mkdir()
+    (task_dir / "simulation.json").write_text(json.dumps({"case": scenario(True)}))
+    trial = TrialPaths(tmp_path / "trial")
+    (trial.trial_dir / "simulation").mkdir(parents=True)
+    (trial.trial_dir / "simulation/report.json").write_text(
+        json.dumps(recorded("completed", "passed"))
+    )
+
+    verifier = SimulationVerifier(
+        task=SimpleNamespace(paths=SimpleNamespace(task_dir=task_dir)),
+        trial_paths=trial,
+        environment=None,
+    )
+    result = await verifier.verify()
+    assert result.rewards == {"reward": 1.0, "task_pass_rate": 1.0}
+
+
+def test_simulation_job_scores_trials_through_harbor(tmp_path):
+    from pathlib import Path
+
+    from examples.agents.clawworker_preview.experiment import load_config, make_job
+    from examples.agents.clawworker_preview.simulation import (
+        SIMULATION_VERIFIER,
+    )
+    from harbor.utils.import_path import import_class
+    from harbor.verifier.base import BaseVerifier
+
+    profile = (
+        Path(__file__).resolve().parents[3]
+        / "examples/clawworker-preview/simulated-users/ap-onboarding.yaml"
+    )
+    job = make_job(load_config(profile), "image", tmp_path / "definition", tmp_path)
+    assert job.verifier.disable is False
+    assert job.verifier.import_path == SIMULATION_VERIFIER
+    import_class(SIMULATION_VERIFIER, base=BaseVerifier, label="verifier")
+    # The task-level script exists only to satisfy Harbor and must never score.
+    import subprocess
+
+    assert len(job.tasks) == 3  # one per persona
+    for task in job.tasks:
+        script = task.path / "tests/test.sh"
+        assert subprocess.run(["sh", str(script)], capture_output=True).returncode == 1

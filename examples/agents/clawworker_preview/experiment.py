@@ -21,7 +21,7 @@ from harbor.models.trial.result import TrialResult
 
 from . import template_image
 from .report import summarize_simulation, summarize_trial
-from .simulation import SIMULATED_AGENT, UserSimulation
+from .simulation import SIMULATED_AGENT, SIMULATION_VERIFIER, UserSimulation
 
 PREVIEW_AGENT = "examples.agents.clawworker_preview.agent:ClawworkerPreview"
 NATIVE_HARNESSES = {"hermes", "codex", "claude-code"}
@@ -346,6 +346,13 @@ def make_simulation_job(
                     tests = root / "steps" / task.name / "tests"
                     tests.mkdir(parents=True)
                     shutil.copyfile(task.verifier, tests / "test.sh")
+            # Harbor requires a task-level script while verification is enabled.
+            # SIMULATION_VERIFIER scores the trial; refuse the default verifier
+            # rather than let it invent a score. Per-task scripts override this.
+            (root / "tests").mkdir()
+            (root / "tests/test.sh").write_text(
+                f"#!/bin/sh\necho 'Score with {SIMULATION_VERIFIER}' >&2\nexit 1\n"
+            )
             tasks.append(TaskConfig(path=root))
     agent.import_path = SIMULATED_AGENT
     return JobConfig(
@@ -356,7 +363,7 @@ def make_simulation_job(
         n_attempts=config.n_attempts,
         n_concurrent_trials=config.n_concurrent_trials,
         quiet=True,
-        verifier=VerifierConfig(disable=True),
+        verifier=VerifierConfig(import_path=SIMULATION_VERIFIER),
     )
 
 

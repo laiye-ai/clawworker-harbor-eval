@@ -17,6 +17,8 @@ from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
 from harbor.models.task.task import Task
 from harbor.models.trial.paths import EnvironmentPaths, TrialPaths
+from harbor.models.verifier.result import VerifierResult
+from harbor.verifier.base import BaseVerifier
 from harbor.verifier.verifier import Verifier
 
 from .agent import ClawworkerPreview
@@ -25,6 +27,7 @@ from .runtime import ResponseUsage
 SIMULATED_AGENT = (
     "examples.agents.clawworker_preview.simulation:SimulatedClawworkerPreview"
 )
+SIMULATION_VERIFIER = "examples.agents.clawworker_preview.simulation:SimulationVerifier"
 NAME = r"^[a-z0-9][a-z0-9_-]*$"
 FEEDBACK = (
     "The task did not pass verification. Check the conversation and try to resolve it."
@@ -508,3 +511,44 @@ class SimulatedClawworkerPreview(ClawworkerPreview):
 
             await run_dialogue(case, choose, send, verify, save)
         context.metadata = {"simulation_report": str(output / "report.json")}
+
+
+def scenario_rewards(
+    case: dict[str, Any], report: dict[str, Any]
+) -> dict[str, float] | None:
+    """Score one scenario from its recorded in-dialogue checks.
+
+    ``reward`` is 1 only when the dialogue completed with every checked task
+    passed; ``task_pass_rate`` gives partial credit. An unchecked scenario has
+    no score rather than a zero.
+    """
+    checked = {task["name"] for task in case["tasks"] if task["verifier"] is not None}
+    if not checked:
+        return None
+    passed = sum(
+        task["status"] == "passed"
+        for task in report["tasks"]
+        if task["name"] in checked
+    )
+    return {
+        "reward": float(
+            report["stop_reason"] == "completed" and passed == len(checked)
+        ),
+        "task_pass_rate": passed / len(checked),
+    }
+
+
+class SimulationVerifier(BaseVerifier):
+    """Publish the scenario's in-dialogue checks as the trial's Harbor reward.
+
+    The task verifiers already ran during the dialogue, against the state each
+    task left behind. This reads that record instead of re-checking final state.
+    """
+
+    @override
+    async def verify(self) -> VerifierResult:
+        plan = json.loads((self.task.paths.task_dir / "simulation.json").read_text())
+        report = json.loads(
+            (self.trial_paths.trial_dir / "simulation/report.json").read_text()
+        )
+        return VerifierResult(rewards=scenario_rewards(plan["case"], report))

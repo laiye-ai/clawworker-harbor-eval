@@ -96,6 +96,13 @@ usage is kept separately for both sides, with unknown counters as `null`.
 The runner also saves a report during execution under each trial's `simulation/`
 directory. Cases with no verifiers are reported as `unverified`.
 
+Each trial's task checks also become its Harbor reward, so the job's own
+`result.json`, progress bar and pass@k use them. `reward` is 1 only when the
+case completed with every checked task passed; `task_pass_rate` is the fraction
+of checked tasks that passed. Unchecked tasks neither add nor remove credit, and
+a case with no verifiers has no Harbor reward. Both values come from the checks
+already run during the dialogue; the final state is not checked again.
+
 The same scenario format works with other templates running in the Clawworker
 Preview harness. The local fixture exposes Gateway replies and choice cards.
 For scenarios that rely on cloud connectors or Host background notifications,

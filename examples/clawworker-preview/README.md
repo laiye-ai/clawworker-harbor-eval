@@ -214,6 +214,18 @@ For example, a two-turn terminal smoke can make three HTTP requests because the 
 
 Build inputs/provenance are in the context's `harbor-build.json`. Docker image IDs can differ across architectures/build metadata while the pinned Hermes source, patched files and original Host runtime manifest remain identical. Single-container timings are comparisons within this benchmark, not Preview cloud latency claims.
 
+## Compare runs
+
+Each experiment run uses one harness, model and template. To compare several, run each into its own output directory and pass them all to the comparison command:
+
+```sh
+python -m examples.agents.clawworker_preview.compare \
+  ./tmp/runs/preview-model-a ./tmp/runs/preview-model-b ./tmp/runs/codex-model-a \
+  --output ./tmp/runs/compare.csv
+```
+
+It prints a Markdown table and, with `--output`, writes a CSV for spreadsheets. Each run has an overall `*` row followed by one row per case (and per persona for simulated users). `pass_rate` is passed trials over scored trials; `task_pass_rate` is the mean simulated-user task pass rate. `worker_seconds` is the Worker's own execution time per trial, excluding the simulated user's decisions. Token columns are per-trial means of the Worker's model requests. A value is left empty when any contributing trial did not report it, rather than averaging only the known values. Compare runs that differ in one factor at a time.
+
 ## CI and manual validation
 
 The normal Python Tests workflow keeps running the adapter's unit tests and

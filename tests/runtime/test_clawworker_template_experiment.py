@@ -641,9 +641,14 @@ async def test_simulated_users_repair_in_separate_native_sessions(
         summary = await run_experiment(load_config(profile), tmp_path / "output")
     assert summary["stats"]["n_errored_trials"] == 0, summary["trials"]
     assert summary["evaluation"]["passed"] == 2, summary["trials"]
+    # The in-dialogue checks are also Harbor's own trial rewards.
+    [harbor_eval] = summary["stats"]["evals"].values()
+    assert harbor_eval["n_trials"] == 2
+    assert harbor_eval["metrics"] == [{"reward": 1.0, "task_pass_rate": 1.0}]
     assert {t["persona"] for t in summary["trials"]} == {"beginner", "expert"}
     assert len({t["turns"][0]["session_id"] for t in summary["trials"]}) == 2
     for trial in summary["trials"]:
+        assert trial["rewards"] == {"reward": 1.0, "task_pass_rate": 1.0}
         assert trial["tasks"][0]["checks"] == [{"reward": 0}, {"reward": 1}]
         assert trial["tasks"][0]["repairs"] == 1
         assert trial["tasks"][0]["attachment_rejections"] == [["input.txt"]]
